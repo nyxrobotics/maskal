@@ -962,6 +962,15 @@ def highlight_missing_annotations(annot_folder, cur_annot_diff):
         if img_basename not in annotation_basenames:
             diff_img_annot.append(img_basename)
     diff_img_annot.sort()
+
+    if len(diff_img_annot) > 0:
+        if len(diff_img_annot) != cur_annot_diff:
+            print("Go to the folder {:s}".format(annot_folder))
+            print("and annotate the following images:")
+            for i in range(len(diff_img_annot)):
+                print(diff_img_annot[i])
+            cur_annot_diff = len(diff_img_annot)
+            print("")
     return diff_img_annot, cur_annot_diff
 
 def process_annotation_file(annotation_file, image_file, export_format):
@@ -1204,11 +1213,6 @@ def write_labelme_annotations(write_dir, basename, class_names, masks, height, w
                 if area > 50:
                     contours_lowpoly = cv2.approxPolyDP(contours_unfiltered[cnts], 0.004*cv2.arcLength(contours_unfiltered[cnts], True), True)
                     contours.append(contours_lowpoly)
-
-            # try:
-            #     contours = smooth_contours(contours)
-            # except:
-            #     pass
                
             if len(contours) > 0:
                 useful_masks = True
