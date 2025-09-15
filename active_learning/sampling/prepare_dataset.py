@@ -516,8 +516,8 @@ def process_cvat_xml(xmlfile, classnames, width, height):
 
 def mkdir_supervisely(img_dir, write_dir, supervisely_meta_json):
     out_dir =  os.path.join(write_dir, "out_supervisely")
-    if os.path.exists(out_dir):
-        shutil.rmtree(out_dir)
+    # if os.path.exists(out_dir):
+    #     shutil.rmtree(out_dir)
         
     ds_dir = os.path.join(out_dir, "ds0")
     out_img_dir =  os.path.join(ds_dir, "img")
@@ -820,6 +820,11 @@ def create_json(rootdir, imgdir, images, classes, name):
         imgname = images[j]
         img = cv2.imread(os.path.join(imgdir, imgname))
 
+        # --- guard: skip unreadable images to avoid NoneType.shape ---
+        if img is None:
+            logger.error(f"Image not found or unreadable: {os.path.join(imgdir, imgname)}")
+            continue
+        
         height, width = img.shape[:2]
 
         try:
@@ -1011,7 +1016,7 @@ def check_json_presence(config, imgdir, dataset, name, cfg=[]):
     print("")
     print("Checking {:s} annotations...".format(name))
     rename_xml_files(imgdir)
-    all_images, annotations = list_files(imgdir)
+    all_images, annotations = list_files_for_training(imgdir)
     img_basenames = [os.path.splitext(img)[0] for img in dataset]
 
     # supervisely puts the json extension behind the image extension
@@ -1038,8 +1043,7 @@ def check_json_presence(config, imgdir, dataset, name, cfg=[]):
 
     # Copy the images that lack an annotation to the "annotate" subdirectory so that we can annotate them easily
     if len(unmatched_images) > 0:
-        if os.path.isdir(annot_folder):
-            shutil.rmtree(annot_folder)
+        # Keep existing workspace; create if missing
         os.makedirs(annot_folder)
 
         for img in unmatched_images:
@@ -1149,26 +1153,36 @@ def check_json_presence(config, imgdir, dataset, name, cfg=[]):
             try:
                 annotation = annotations[a]
                 if config['export_format'] == 'supervisely':
-                    subdirname = [os.path.dirname(imgb) for imgb in img_basenames if os.path.splitext(os.path.splitext(annotation)[0])[0] in imgb]
+                    subdirname = [os.path.dirname(imgb) for imgb in img_basenames
+                                  if os.path.splitext(os.path.splitext(annotation)[0])[0] in imgb]
                 else:
-                    subdirname = [os.path.dirname(imgb) for imgb in img_basenames if os.path.splitext(annotation)[0] in imgb]
+                    subdirname = [os.path.dirname(imgb) for imgb in img_basenames
+                                  if os.path.splitext(annotation)[0] in imgb]
 
+                # Determine destination path
                 if subdirname == [''] or subdirname == []:
-                    shutil.copyfile(os.path.join(annot_folder, annotation), os.path.join(imgdir, annotation))
+                    dst = os.path.join(imgdir, annotation)
                 else:
-                    shutil.copyfile(os.path.join(annot_folder, annotation), os.path.join(imgdir, subdirname[0], annotation))
+                    dst = os.path.join(imgdir, subdirname[0], annotation)
+                    os.makedirs(os.path.dirname(dst), exist_ok=True)
 
-                # Process the annotation file to ensure it meets the specified requirements
+                src = os.path.join(annot_folder, annotation)
+
+                # --- guard: skip same-file copy ---
+                if os.path.abspath(src) != os.path.abspath(dst):
+                    shutil.copyfile(src, dst)
+                else:
+                    logger.warning(f"Skipping copy for {annotation}: source and destination are the same.")
+
+                # Fix/normalize the annotation after copy
                 image_file = os.path.join(imgdir, os.path.basename(annotation).replace('.json', ''))
-                process_annotation_file(os.path.join(imgdir, annotation), image_file, config['export_format'])
+                process_annotation_file(dst, image_file, config['export_format'])
             except Exception as e:
                 logger.error(f"Error copying annotation {annotation}: {e}")
 
-        # remove the annotation-folder again
-        if os.path.isdir(annot_folder):
-            time.sleep(3)
-            shutil.rmtree(annot_folder)
 
+        # --- KEEP the annotate workspace; do not delete it ---
+        logger.info(f"Keeping annotation workspace: {annot_folder}")
 
 
 def smooth_contours(contours):
@@ -1611,7 +1625,7 @@ def read_train_file(txt_file):
 
 def prepare_all_dataset_randomly(rootdir, imgdir, classes, train_val_test_split, initial_datasize):
     rename_xml_files(imgdir)
-    images, annotations = list_files(imgdir)
+    images, annotations = list_files_for_training(imgdir)
     print("{:d} images found!".format(len(images)))
     print("{:d} annotations found!".format(len(annotations)))
 
@@ -1654,11 +1668,17 @@ def prepare_initial_dataset_randomly(config):
         for imgdir, name in datasets:
             print(f"\nProcessing {name}-dataset: {imgdir}")
             rename_xml_files(imgdir)
-            images, annotations = list_files(imgdir)
+
+            # --- exclude 'annotate/' from training enumeration ---
+            images, annotations = list_files_for_training(imgdir)  # <- changed
             print(f"{len(images)} images found!")
             print(f"{len(annotations)} annotations found!")
 
-            annotated_images = [img for img in images if os.path.exists(os.path.join(imgdir, os.path.splitext(img)[0] + '.json'))]
+            # Only images that already have annotations (in the training area)
+            annotated_images = [
+                img for img in images
+                if os.path.exists(os.path.join(imgdir, os.path.splitext(img)[0] + '.json'))
+            ]
             print(f"{len(annotated_images)} annotated images found!")
 
             write_file(config['dataroot'], images, name)
@@ -1670,7 +1690,6 @@ def prepare_initial_dataset_randomly(config):
         if not all_annotated_images:
             raise ValueError("No annotations found in the initial train set.")
 
-        # Initial train dataset should be created from annotated images in the train dataset
         write_file(config['dataroot'], all_annotated_images, "initial_train")
         check_json_presence(config, config['traindir'], all_annotated_images, 'initial_train')
         create_json(config['dataroot'], config['traindir'], all_annotated_images, config['classes'], 'initial_train')
@@ -1688,7 +1707,7 @@ def prepare_initial_dataset(config):
             print("")
             print("Processing {:s}-dataset: {:s}".format(name, imgdir))
             rename_xml_files(imgdir)
-            images, annotations = list_files(imgdir)
+            images, annotations = list_files_for_training(imgdir)
             print("{:d} images found!".format(len(images)))
             print("{:d} annotations found!".format(len(annotations)))
             write_file(config['dataroot'], images, name)
@@ -1711,7 +1730,7 @@ def prepare_initial_dataset_from_list(config, train_list):
             print("")
             print("Processing {:s}-dataset: {:s}".format(name, imgdir))
             rename_xml_files(imgdir)
-            images, annotations = list_files(imgdir)
+            images, annotations = list_files_for_training(imgdir)
             print("{:d} images found!".format(len(images)))
             print("{:d} annotations found!".format(len(annotations)))
             write_file(config['dataroot'], images, name)
@@ -1732,7 +1751,7 @@ def prepare_initial_dataset_from_list(config, train_list):
 def update_train_dataset(config, cfg, train_list):
     try:
         rename_xml_files(config['traindir'])
-        images, annotations = list_files(config['traindir'])
+        images, annotations = list_files_for_training(config['traindir'])
         print("{:d} images found!".format(len(images)))
         print("{:d} annotations found!".format(len(annotations)))
 
@@ -1744,3 +1763,32 @@ def update_train_dataset(config, cfg, train_list):
         print_exception(e)
         logger.error("Cannot update train-dataset")
         sys.exit("Closing application")
+
+def list_files_for_training(rootdir):
+    """
+    List all files in the given root directory, excluding files in the 'annotate' directory.
+    These files are considered ready for training.
+    """
+    images = []
+    annotations = []
+
+    # Exclude the annotate directory
+    annotate_dir = os.path.join(rootdir, "annotate")
+
+    if os.path.isdir(rootdir):
+        for root, dirs, files in os.walk(rootdir):
+            # Skip the files inside the 'annotate' directory
+            if root.startswith(annotate_dir):
+                continue
+
+            for name in files:
+                if name.lower().endswith(supported_cv2_formats):
+                    images.append(os.path.join(root, name))
+
+                if name.endswith(".json") or name.endswith(".xml"):
+                    annotations.append(os.path.join(root, name))
+    
+    images.sort()
+    annotations.sort()
+
+    return images, annotations
