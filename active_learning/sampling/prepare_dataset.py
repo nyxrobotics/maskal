@@ -824,7 +824,7 @@ def create_json(rootdir, imgdir, images, classes, name):
         if img is None:
             logger.error(f"Image not found or unreadable: {os.path.join(imgdir, imgname)}")
             continue
-        
+
         height, width = img.shape[:2]
 
         try:
@@ -1044,10 +1044,13 @@ def check_json_presence(config, imgdir, dataset, name, cfg=[]):
     # Copy the images that lack an annotation to the "annotate" subdirectory so that we can annotate them easily
     if len(unmatched_images) > 0:
         # Keep existing workspace; create if missing
-        os.makedirs(annot_folder)
+        os.makedirs(annot_folder, exist_ok=True)
 
         for img in unmatched_images:
-            shutil.copyfile(os.path.join(imgdir, img), os.path.join(annot_folder, os.path.basename(img)))
+            src = os.path.join(imgdir, img)
+            dst = os.path.join(annot_folder, os.path.basename(img))
+            if not os.path.exists(dst):
+                shutil.copyfile(src, dst)
         print(f"Copied {len(unmatched_images)} images to {annot_folder} for annotation.")
 
     # Check whether all images have been annotated in the "annotate" subdirectory
@@ -1170,6 +1173,7 @@ def check_json_presence(config, imgdir, dataset, name, cfg=[]):
 
                 # --- guard: skip same-file copy ---
                 if os.path.abspath(src) != os.path.abspath(dst):
+                    os.makedirs(os.path.dirname(dst), exist_ok=True)
                     shutil.copyfile(src, dst)
                 else:
                     logger.warning(f"Skipping copy for {annotation}: source and destination are the same.")
